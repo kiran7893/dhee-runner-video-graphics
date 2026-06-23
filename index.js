@@ -38,6 +38,11 @@ function roundRect(ctx, x, y, w, h, r) {
   ctx.arcTo(x, y + h, x, y, rr); ctx.arcTo(x, y, x + w, y, rr); ctx.closePath();
 }
 function newOverlay(W, H) { const c = createCanvas(W, H); return [c, c.getContext('2d')]; }
+function wrapText(ctx, text, maxW) {
+  const words = String(text).split(/\s+/).filter(Boolean); const lines = []; let line = '';
+  for (const w of words) { const test = line ? line + ' ' + w : w; if (ctx.measureText(test).width > maxW && line) { lines.push(line); line = w; } else line = test; }
+  if (line) lines.push(line); return lines.length ? lines : [''];
+}
 
 // keyword lower-third — TOP-LEFT stack (kept clear of bottom captions)
 function renderKeyword(W, H, text, idx, accent) {
@@ -106,19 +111,36 @@ function renderTitle(W, H, title, subtitle, accent) {
 
 function renderCard(W, H, title, bullets, accent) {
   const [c, ctx] = newOverlay(W, H);
-  const cw = Math.round(W * 0.64), ch = Math.round(H * 0.74);
+  const cw = Math.round(W * 0.66), ch = Math.round(H * 0.78);
   const x = Math.round((W - cw) / 2), y = Math.round((H - ch) / 2);
-  ctx.fillStyle = 'rgba(12,14,20,0.9)'; roundRect(ctx, x, y, cw, ch, Math.round(H * 0.03)); ctx.fill();
+  ctx.fillStyle = 'rgba(12,14,20,0.92)'; roundRect(ctx, x, y, cw, ch, Math.round(H * 0.03)); ctx.fill();
   ctx.strokeStyle = accent; ctx.lineWidth = Math.max(3, Math.round(H * 0.006)); ctx.stroke();
-  const pad = Math.round(cw * 0.07); let ty = y + pad;
+  const pad = Math.round(cw * 0.06);
+  const items = (bullets || []).map(String).filter(Boolean);
   const tfs = Math.round(H * 0.05);
+  const indent = Math.round(W * 0.022);                 // bullet → text gap
+  const textW = cw - pad * 2 - indent;                  // wrap width for bullet text
+  // auto-fit: shrink bullet font until everything fits the card height
+  let bfs = Math.round(H * 0.040);
+  const minFs = Math.round(H * 0.024);
+  let lines, lineH, gap, total;
+  while (bfs >= minFs) {
+    ctx.font = `bold ${bfs}px ${FONT}`;
+    lineH = Math.round(bfs * 1.22); gap = Math.round(bfs * 0.7);
+    lines = items.map((b) => wrapText(ctx, b, textW));
+    total = lines.reduce((s, ls) => s + ls.length * lineH + gap, 0);
+    if (total <= ch - pad * 2 - Math.round(tfs * 1.7)) break;
+    bfs -= 2;
+  }
   ctx.fillStyle = accent; ctx.font = `bold ${tfs}px ${FONT}`; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
-  ctx.fillText(String(title || 'REMEMBER').toUpperCase(), x + pad, ty); ty += Math.round(tfs * 1.8);
-  const bfs = Math.round(H * 0.037); ctx.font = `bold ${bfs}px ${FONT}`;
-  for (const b of (bullets || []).slice(0, 6)) {
+  ctx.fillText(String(title || 'REMEMBER').toUpperCase(), x + pad, y + pad);
+  let ty = y + pad + Math.round(tfs * 1.7);
+  ctx.font = `bold ${bfs}px ${FONT}`;
+  for (const ls of lines) {
     ctx.fillStyle = accent; ctx.fillText('•', x + pad, ty);
-    ctx.fillStyle = '#fff'; ctx.fillText(String(b), x + pad + Math.round(bfs * 1.2), ty);
-    ty += Math.round(bfs * 1.7);
+    ctx.fillStyle = '#fff';
+    for (const ln of ls) { ctx.fillText(ln, x + pad + indent, ty); ty += lineH; }
+    ty += gap;
   }
   return c;
 }
@@ -149,9 +171,11 @@ async function run(ctx) {
     const m = ctx.inputs[key];
     if (m && typeof m === 'object') for (const [id, p] of Object.entries(m)) { if (merged[id] === undefined && typeof p === 'string') merged[id] = p; }
   }
-  // order by scene_plan order
-  const ordered = plan.scenes.map((s) => ({ id: s.id, scene: s, path: merged[s.id] })).filter((o) => o.path && existsSync(o.path));
-  if (ordered.length === 0) return { ok: false, error: `${TAG}: no scene clips found (keys: ${clipKeys.join(',')})` };
+  // visual UNITS = beats (fine-grained, narration-synced) if present, else scenes
+  const beatsMode = Array.isArray(plan.beats) && plan.beats.length > 0;
+  const units = beatsMode ? plan.beats : plan.scenes;
+  const ordered = units.map((u) => ({ id: u.id, unit: u, path: merged[u.id] })).filter((o) => o.path && existsSync(o.path));
+  if (ordered.length === 0) return { ok: false, error: `${TAG}: no clips found (keys: ${clipKeys.join(',')}, beatsMode=${beatsMode})` };
 
   // ── assemble base by concatenating ordered clips (scale/fps-normalise + keep VO audio) ──
   const inArgs = []; const fc = []; let aOk = true;
@@ -168,29 +192,35 @@ async function run(ctx) {
     execFileSync('ffmpeg', ['-y', '-loglevel', 'error', ...inArgs, '-filter_complex', fc.join(';'), '-map', '[cv]', '-map', '[ca]', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', baseTmp], { stdio: ['ignore', 'ignore', 'pipe'] });
   } catch (e) {
     // retry without audio (some clip lacked an audio track)
-    const fc2 = ordered.map((o, i) => `[${i}:v]scale=${W}:${H}:force_original_aspect_ratio=decrease,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=${FPS}[v${i}]`);
+    const fc2 = ordered.map((_, i) => `[${i}:v]scale=${W}:${H}:force_original_aspect_ratio=decrease,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=${FPS}[v${i}]`);
     fc2.push(`${ordered.map((_, i) => `[v${i}]`).join('')}concat=n=${ordered.length}:v=1:a=0[cv]`);
     execFileSync('ffmpeg', ['-y', '-loglevel', 'error', ...inArgs, '-filter_complex', fc2.join(';'), '-map', '[cv]', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', baseTmp], { stdio: ['ignore', 'ignore', 'pipe'] });
     aOk = false;
   }
 
-  // ── build timed overlays, with per-scene start computed from ordered clip durations ──
-  const overlays = []; let t = 0, firstDur = 0;
-  for (const o of ordered) {
-    const dur = ffprobeDur(o.path) ?? num(o.scene.duration, 8);
-    if (firstDur === 0) firstDur = dur;
-    const sStart = t, sEnd = t + dur, sc = o.scene;
+  // ── per-unit timing (cumulative) ──
+  let t = 0; const firstDur0 = ffprobeDur(ordered[0].path) ?? 6;
+  for (const o of ordered) { o.start = t; o.dur = ffprobeDur(o.path) ?? num(o.unit.duration, 6); o.end = t + o.dur; t = o.end; }
+  const firstDur = firstDur0;
+
+  // ── scene-level graphics, mapped to each scene's span of beats (or the scene's own clip) ──
+  const overlays = [];
+  const scenes = Array.isArray(plan.scenes) && plan.scenes.length ? plan.scenes : ordered.map((o) => o.unit);
+  for (const sc of scenes) {
+    // span = the ordered units belonging to this scene (beatsMode) or the scene's own unit
+    const mine = beatsMode ? ordered.filter((o) => (o.unit.scene === sc.id)) : ordered.filter((o) => o.id === sc.id);
+    if (mine.length === 0) continue;
+    const sStart = mine[0].start, sEnd = mine[mine.length - 1].end;
     (Array.isArray(sc.keywords) ? sc.keywords : []).slice(0, 4).forEach((kw, i) => {
-      const png = join(tmp, `kw_${o.id}_${i}.png`);
+      const png = join(tmp, `kw_${sc.id}_${i}.png`);
       writeFileSync(png, renderKeyword(W, H, String(kw), i, accent).toBuffer('image/png'));
-      overlays.push({ png, start: +(sStart + 0.8 + i * 1.1).toFixed(2), end: +(sEnd - 0.15).toFixed(2) });
+      overlays.push({ png, start: +(sStart + 0.6 + i * 1.0).toFixed(2), end: +(sEnd - 0.15).toFixed(2) });
     });
     if (sc.timeline && Array.isArray(sc.timeline.years) && sc.timeline.years.length) {
       const yrs = sc.timeline.years, n = yrs.length;
       const span = (sEnd - 0.3) - (sStart + 0.6);
-      // animated reveal: state k (1..n) each shown for an equal slice
       for (let k = 1; k <= n; k++) {
-        const png = join(tmp, `tl_${o.id}_${k}.png`);
+        const png = join(tmp, `tl_${sc.id}_${k}.png`);
         writeFileSync(png, renderTimelineState(W, H, yrs, k, accent).toBuffer('image/png'));
         const a = sStart + 0.6 + span * ((k - 1) / n);
         const b = k === n ? sEnd - 0.15 : sStart + 0.6 + span * (k / n);
@@ -198,11 +228,10 @@ async function run(ctx) {
       }
     }
     if (sc.card && (sc.card.title || Array.isArray(sc.card.bullets))) {
-      const png = join(tmp, `card_${o.id}.png`);
+      const png = join(tmp, `card_${sc.id}.png`);
       writeFileSync(png, renderCard(W, H, sc.card.title, sc.card.bullets, accent).toBuffer('image/png'));
       overlays.push({ png, start: +(sStart + 0.5).toFixed(2), end: +(sEnd - 0.1).toFixed(2) });
     }
-    t = sEnd;
   }
   // opening title card over the first scene (thumbnail)
   const titleText = str(cfg.title) || str(plan.title);

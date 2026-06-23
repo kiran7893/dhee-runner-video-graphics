@@ -1,0 +1,10 @@
+{
+  "tool": "video.graphics",
+  "version": "0.1.0",
+  "engineCompat": ">=0.1.0",
+  "credentials": [],
+  "displayName": "Timed Video Graphics Overlay",
+  "description": "Burns timed on-screen graphics onto a base video: keyword lower-thirds, an event timeline strip, and a revision card — rendered programmatically via @napi-rs/canvas (no image-model text) and composited at per-scene time windows with ffmpeg.",
+  "entry": "index.js",
+  "permissions": { "network": [], "filesystem": "project", "subprocess": true, "env": [] }
+}

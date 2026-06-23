@@ -1,0 +1,14 @@
+{
+  "name": "dhee-runner-video-graphics",
+  "version": "0.1.0",
+  "description": "Timed motion-graphics overlay — renders keyword lower-thirds, an event timeline and a revision card via @napi-rs/canvas and composites them onto a base video at timed windows (ffmpeg). Programmatic text, no image-model lettering.",
+  "type": "module",
+  "license": "Apache-2.0",
+  "keywords": ["dhee-runner"],
+  "main": "./index.js",
+  "exports": { ".": { "default": "./index.js" } },
+  "dhee": { "runners": "./index.js" },
+  "files": ["index.js", "runner.json", "LICENSE", "README.md"],
+  "engines": { "node": ">=20.0.0" },
+  "dependencies": { "@napi-rs/canvas": "^0.1.65" }
+}

@@ -1,7 +1,8 @@
 // dhee-runner-video-graphics — `video.graphics`
-// Burns timed on-screen graphics onto a base video: keyword lower-thirds, an
-// event timeline strip, and a revision card. Graphics are rendered as
-// transparent full-frame PNGs via @napi-rs/canvas (programmatic text, no
+// Assembles per-scene clips IN SCENE ORDER (mixing e.g. Ken-Burns stills and
+// LTX motion clips), then burns timed on-screen graphics: an opening TITLE CARD
+// (thumbnail), keyword lower-thirds (top-left), an animated event timeline, and a
+// revision card — all rendered programmatically via @napi-rs/canvas (no
 // image-model lettering) and composited at per-scene time windows with ffmpeg.
 import { createCanvas, GlobalFonts } from '@napi-rs/canvas';
 import { execFileSync } from 'node:child_process';
@@ -32,98 +33,88 @@ function ffprobeDur(p) {
   } catch { return null; }
 }
 function roundRect(ctx, x, y, w, h, r) {
-  const rr = Math.min(r, w / 2, h / 2);
-  ctx.beginPath();
+  const rr = Math.min(r, w / 2, h / 2); ctx.beginPath();
   ctx.moveTo(x + rr, y); ctx.arcTo(x + w, y, x + w, y + h, rr); ctx.arcTo(x + w, y + h, x, y + h, rr);
   ctx.arcTo(x, y + h, x, y, rr); ctx.arcTo(x, y, x + w, y, rr); ctx.closePath();
 }
-
-// ── overlay renderers (full-frame transparent PNG) ──
 function newOverlay(W, H) { const c = createCanvas(W, H); return [c, c.getContext('2d')]; }
 
+// keyword lower-third — TOP-LEFT stack (kept clear of bottom captions)
 function renderKeyword(W, H, text, idx, accent) {
   const [c, ctx] = newOverlay(W, H);
   const fs = Math.round(H * 0.040);
   ctx.font = `bold ${fs}px ${FONT}`;
   const padX = Math.round(fs * 0.7), padY = Math.round(fs * 0.45);
   const tw = ctx.measureText(text.toUpperCase()).width;
-  const bw = tw + padX * 2, bh = fs + padY * 2;
-  const x = Math.round(W * 0.06);
-  const y = Math.round(H * 0.62) + idx * Math.round(bh + H * 0.015);
-  // accent bar + dark pill
-  ctx.fillStyle = 'rgba(10,10,12,0.82)';
-  roundRect(ctx, x, y, bw + Math.round(fs * 0.4), bh, Math.round(bh * 0.18)); ctx.fill();
-  ctx.fillStyle = accent;
-  ctx.fillRect(x, y, Math.round(fs * 0.18), bh);
+  const bw = tw + padX * 2 + Math.round(fs * 0.4), bh = fs + padY * 2;
+  const x = Math.round(W * 0.05);
+  const y = Math.round(H * 0.10) + idx * Math.round(bh + H * 0.015);
+  ctx.fillStyle = 'rgba(10,10,12,0.82)'; roundRect(ctx, x, y, bw, bh, Math.round(bh * 0.18)); ctx.fill();
+  ctx.fillStyle = accent; ctx.fillRect(x, y, Math.round(fs * 0.18), bh);
   ctx.fillStyle = '#fff'; ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
   ctx.fillText(text.toUpperCase(), x + Math.round(fs * 0.4) + padX, y + bh / 2);
   return c;
 }
 
-function renderTimeline(W, H, years, accent) {
+// timeline at a given REVEAL state (markers 0..k drawn) — sits above captions
+function renderTimelineState(W, H, years, k, accent) {
   const [c, ctx] = newOverlay(W, H);
-  const y = Math.round(H * 0.86);
+  const y = Math.round(H * 0.74);
   const x0 = Math.round(W * 0.12), x1 = Math.round(W * 0.88);
-  ctx.strokeStyle = 'rgba(255,255,255,0.85)'; ctx.lineWidth = Math.max(3, Math.round(H * 0.006));
-  ctx.beginPath(); ctx.moveTo(x0, y); ctx.lineTo(x1, y); ctx.stroke();
   const n = years.length;
-  const fs = Math.round(H * 0.034);
-  ctx.font = `bold ${fs}px ${FONT}`; ctx.textAlign = 'center';
+  const px = (i) => (n === 1 ? (x0 + x1) / 2 : x0 + (i * (x1 - x0)) / (n - 1));
+  // full faint baseline + filled-so-far line
+  ctx.strokeStyle = 'rgba(255,255,255,0.30)'; ctx.lineWidth = Math.max(3, Math.round(H * 0.006));
+  ctx.beginPath(); ctx.moveTo(x0, y); ctx.lineTo(x1, y); ctx.stroke();
+  if (k >= 1) {
+    ctx.strokeStyle = accent; ctx.beginPath(); ctx.moveTo(x0, y); ctx.lineTo(px(Math.min(k - 1, n - 1)), y); ctx.stroke();
+  }
+  ctx.font = `bold ${Math.round(H * 0.034)}px ${FONT}`; ctx.textAlign = 'center';
   years.forEach((yr, i) => {
-    const px = n === 1 ? (x0 + x1) / 2 : x0 + (i * (x1 - x0)) / (n - 1);
-    ctx.fillStyle = accent; ctx.beginPath(); ctx.arc(px, y, Math.round(H * 0.012), 0, Math.PI * 2); ctx.fill();
-    ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.stroke();
-    ctx.fillStyle = '#fff'; ctx.textBaseline = 'bottom';
-    ctx.fillText(String(yr), px, y - Math.round(H * 0.028));
+    const on = i < k;
+    ctx.fillStyle = on ? accent : 'rgba(255,255,255,0.35)';
+    ctx.beginPath(); ctx.arc(px(i), y, Math.round(H * 0.012), 0, Math.PI * 2); ctx.fill();
+    if (on) { ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.stroke(); }
+    ctx.fillStyle = on ? '#fff' : 'rgba(255,255,255,0.35)'; ctx.textBaseline = 'bottom';
+    ctx.fillText(String(yr), px(i), y - Math.round(H * 0.028));
   });
   return c;
 }
 
 function renderTitle(W, H, title, subtitle, accent) {
   const [c, ctx] = newOverlay(W, H);
-  // bottom-weighted dark scrim for legibility
   const g = ctx.createLinearGradient(0, 0, 0, H);
-  g.addColorStop(0, 'rgba(0,0,0,0.15)'); g.addColorStop(0.5, 'rgba(0,0,0,0.45)'); g.addColorStop(1, 'rgba(0,0,0,0.75)');
+  g.addColorStop(0, 'rgba(0,0,0,0.25)'); g.addColorStop(0.5, 'rgba(0,0,0,0.5)'); g.addColorStop(1, 'rgba(0,0,0,0.78)');
   ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
-  // word-wrap the title big and centered (lower third weighted)
-  const fs = Math.round(H * 0.085);
+  const fs = Math.round(H * 0.082);
   ctx.font = `bold ${fs}px ${FONT}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-  const maxW = W * 0.86;
+  const maxW = W * 0.84;
   const words = String(title).split(/\s+/); const lines = []; let line = '';
   for (const w of words) { const test = line ? line + ' ' + w : w; if (ctx.measureText(test).width > maxW && line) { lines.push(line); line = w; } else line = test; }
   if (line) lines.push(line);
   const lineH = Math.round(fs * 1.12);
-  const blockH = lines.length * lineH;
-  let y = Math.round(H * 0.5) - blockH / 2;
-  // accent rule above the title
-  ctx.fillStyle = accent; ctx.fillRect(Math.round(W / 2 - W * 0.06), y - Math.round(fs * 0.55), Math.round(W * 0.12), Math.max(4, Math.round(H * 0.008)));
+  let y = Math.round(H * 0.5) - (lines.length * lineH) / 2 + lineH / 2;
+  ctx.fillStyle = accent; ctx.fillRect(Math.round(W / 2 - W * 0.06), y - lineH / 2 - Math.round(fs * 0.5), Math.round(W * 0.12), Math.max(4, Math.round(H * 0.008)));
   for (const l of lines) {
-    ctx.fillStyle = 'rgba(0,0,0,0.55)'; ctx.fillText(l, W / 2 + 3, y + 3); // soft shadow
+    ctx.fillStyle = 'rgba(0,0,0,0.55)'; ctx.fillText(l, W / 2 + 3, y + 3);
     ctx.fillStyle = '#fff'; ctx.fillText(l, W / 2, y);
     y += lineH;
   }
-  if (subtitle) {
-    const sfs = Math.round(H * 0.04);
-    ctx.font = `bold ${sfs}px ${FONT}`; ctx.fillStyle = accent;
-    ctx.fillText(String(subtitle).toUpperCase(), W / 2, y + Math.round(sfs * 0.6));
-  }
+  if (subtitle) { const sfs = Math.round(H * 0.038); ctx.font = `bold ${sfs}px ${FONT}`; ctx.fillStyle = accent; ctx.fillText(String(subtitle).toUpperCase(), W / 2, y + Math.round(sfs * 0.4)); }
   return c;
 }
 
 function renderCard(W, H, title, bullets, accent) {
   const [c, ctx] = newOverlay(W, H);
-  const cw = Math.round(W * 0.62), ch = Math.round(H * 0.7);
+  const cw = Math.round(W * 0.64), ch = Math.round(H * 0.74);
   const x = Math.round((W - cw) / 2), y = Math.round((H - ch) / 2);
   ctx.fillStyle = 'rgba(12,14,20,0.9)'; roundRect(ctx, x, y, cw, ch, Math.round(H * 0.03)); ctx.fill();
   ctx.strokeStyle = accent; ctx.lineWidth = Math.max(3, Math.round(H * 0.006)); ctx.stroke();
-  const pad = Math.round(cw * 0.07);
-  let ty = y + pad;
+  const pad = Math.round(cw * 0.07); let ty = y + pad;
   const tfs = Math.round(H * 0.05);
   ctx.fillStyle = accent; ctx.font = `bold ${tfs}px ${FONT}`; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
-  ctx.fillText(String(title || 'REVISION').toUpperCase(), x + pad, ty);
-  ty += Math.round(tfs * 1.8);
-  const bfs = Math.round(H * 0.038);
-  ctx.font = `bold ${bfs}px ${FONT}`;
+  ctx.fillText(String(title || 'REMEMBER').toUpperCase(), x + pad, ty); ty += Math.round(tfs * 1.8);
+  const bfs = Math.round(H * 0.037); ctx.font = `bold ${bfs}px ${FONT}`;
   for (const b of (bullets || []).slice(0, 6)) {
     ctx.fillStyle = accent; ctx.fillText('•', x + pad, ty);
     ctx.fillStyle = '#fff'; ctx.fillText(String(b), x + pad + Math.round(bfs * 1.2), ty);
@@ -139,10 +130,6 @@ async function run(ctx) {
   const outAbs = resolveInProject(ctx.projectDir, outputPath);
   if (!outAbs) return { ok: false, error: `${TAG}: outputPath escapes project` };
 
-  const base = ctx.inputs[str(cfg.baseInput, 'base_video')];
-  const basePath = typeof base === 'string' ? base : undefined;
-  if (!basePath || !existsSync(basePath)) return { ok: false, error: `${TAG}: baseInput resolved no video (${JSON.stringify(base)})` };
-
   // scene plan
   let plan = ctx.inputs[str(cfg.planInput, 'scene_plan')];
   if (typeof plan === 'string') { try { plan = JSON.parse(plan); } catch {} }
@@ -151,56 +138,86 @@ async function run(ctx) {
   }
   if (!plan || !Array.isArray(plan.scenes)) return { ok: false, error: `${TAG}: no scene_plan with .scenes` };
 
-  // scene durations → cumulative start times (hard-cut concat assumed)
-  const clipMap = (ctx.inputs[str(cfg.scenesInput, 'scene_clip')] && typeof ctx.inputs[str(cfg.scenesInput, 'scene_clip')] === 'object') ? ctx.inputs[str(cfg.scenesInput, 'scene_clip')] : {};
-  const W = num(cfg.width, 1280), H = num(cfg.height, 720);
+  const W = num(cfg.width, 1280), H = num(cfg.height, 720), FPS = num(cfg.fps, 30);
   const accent = str(cfg.accent, '#ffcc33');
   const tmp = mkdtempSync(join(tmpdir(), 'vgfx-'));
-  const overlays = []; // {png, start, end}
-  let t = 0, firstDur = 0;
-  for (const sc of plan.scenes) {
-    const dur = ffprobeDur(clipMap[sc.id]) ?? num(sc.duration, 8);
+
+  // ── gather per-scene clips (merge clipInputs with precedence: earlier key wins) ──
+  const clipKeys = Array.isArray(cfg.clipInputs) && cfg.clipInputs.length ? cfg.clipInputs : [str(cfg.scenesInput, 'scene_clip')];
+  const merged = {};
+  for (const key of clipKeys) {
+    const m = ctx.inputs[key];
+    if (m && typeof m === 'object') for (const [id, p] of Object.entries(m)) { if (merged[id] === undefined && typeof p === 'string') merged[id] = p; }
+  }
+  // order by scene_plan order
+  const ordered = plan.scenes.map((s) => ({ id: s.id, scene: s, path: merged[s.id] })).filter((o) => o.path && existsSync(o.path));
+  if (ordered.length === 0) return { ok: false, error: `${TAG}: no scene clips found (keys: ${clipKeys.join(',')})` };
+
+  // ── assemble base by concatenating ordered clips (scale/fps-normalise + keep VO audio) ──
+  const inArgs = []; const fc = []; let aOk = true;
+  ordered.forEach((o, i) => {
+    inArgs.push('-i', o.path);
+    fc.push(`[${i}:v]scale=${W}:${H}:force_original_aspect_ratio=decrease,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=${FPS}[v${i}]`);
+  });
+  // does every clip have audio? assume yes (kenburns/ltx mux the VO)
+  ordered.forEach((_, i) => fc.push(`[${i}:a]aresample=44100[a${i}]`));
+  const concatIns = ordered.map((_, i) => `[v${i}][a${i}]`).join('');
+  fc.push(`${concatIns}concat=n=${ordered.length}:v=1:a=1[cv][ca]`);
+  const baseTmp = join(tmp, 'base.mp4');
+  try {
+    execFileSync('ffmpeg', ['-y', '-loglevel', 'error', ...inArgs, '-filter_complex', fc.join(';'), '-map', '[cv]', '-map', '[ca]', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', baseTmp], { stdio: ['ignore', 'ignore', 'pipe'] });
+  } catch (e) {
+    // retry without audio (some clip lacked an audio track)
+    const fc2 = ordered.map((o, i) => `[${i}:v]scale=${W}:${H}:force_original_aspect_ratio=decrease,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=${FPS}[v${i}]`);
+    fc2.push(`${ordered.map((_, i) => `[v${i}]`).join('')}concat=n=${ordered.length}:v=1:a=0[cv]`);
+    execFileSync('ffmpeg', ['-y', '-loglevel', 'error', ...inArgs, '-filter_complex', fc2.join(';'), '-map', '[cv]', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', baseTmp], { stdio: ['ignore', 'ignore', 'pipe'] });
+    aOk = false;
+  }
+
+  // ── build timed overlays, with per-scene start computed from ordered clip durations ──
+  const overlays = []; let t = 0, firstDur = 0;
+  for (const o of ordered) {
+    const dur = ffprobeDur(o.path) ?? num(o.scene.duration, 8);
     if (firstDur === 0) firstDur = dur;
-    const sStart = t, sEnd = t + dur;
-    const kws = Array.isArray(sc.keywords) ? sc.keywords : [];
-    kws.slice(0, 4).forEach((kw, i) => {
-      const png = join(tmp, `kw_${sc.id}_${i}.png`);
+    const sStart = t, sEnd = t + dur, sc = o.scene;
+    (Array.isArray(sc.keywords) ? sc.keywords : []).slice(0, 4).forEach((kw, i) => {
+      const png = join(tmp, `kw_${o.id}_${i}.png`);
       writeFileSync(png, renderKeyword(W, H, String(kw), i, accent).toBuffer('image/png'));
-      overlays.push({ png, start: +(sStart + 1.0 + i * 1.3).toFixed(2), end: +(sEnd - 0.2).toFixed(2) });
+      overlays.push({ png, start: +(sStart + 0.8 + i * 1.1).toFixed(2), end: +(sEnd - 0.15).toFixed(2) });
     });
     if (sc.timeline && Array.isArray(sc.timeline.years) && sc.timeline.years.length) {
-      const png = join(tmp, `tl_${sc.id}.png`);
-      writeFileSync(png, renderTimeline(W, H, sc.timeline.years, accent).toBuffer('image/png'));
-      overlays.push({ png, start: +(sStart + 0.8).toFixed(2), end: +(sEnd - 0.2).toFixed(2) });
+      const yrs = sc.timeline.years, n = yrs.length;
+      const span = (sEnd - 0.3) - (sStart + 0.6);
+      // animated reveal: state k (1..n) each shown for an equal slice
+      for (let k = 1; k <= n; k++) {
+        const png = join(tmp, `tl_${o.id}_${k}.png`);
+        writeFileSync(png, renderTimelineState(W, H, yrs, k, accent).toBuffer('image/png'));
+        const a = sStart + 0.6 + span * ((k - 1) / n);
+        const b = k === n ? sEnd - 0.15 : sStart + 0.6 + span * (k / n);
+        overlays.push({ png, start: +a.toFixed(2), end: +b.toFixed(2) });
+      }
     }
     if (sc.card && (sc.card.title || Array.isArray(sc.card.bullets))) {
-      const png = join(tmp, `card_${sc.id}.png`);
+      const png = join(tmp, `card_${o.id}.png`);
       writeFileSync(png, renderCard(W, H, sc.card.title, sc.card.bullets, accent).toBuffer('image/png'));
-      overlays.push({ png, start: +(sStart + 0.6).toFixed(2), end: +(sEnd - 0.1).toFixed(2) });
+      overlays.push({ png, start: +(sStart + 0.5).toFixed(2), end: +(sEnd - 0.1).toFixed(2) });
     }
     t = sEnd;
   }
-
-  // ── opening TITLE CARD over the first scene (acts as the thumbnail / first frame) ──
+  // opening title card over the first scene (thumbnail)
   const titleText = str(cfg.title) || str(plan.title);
   if (titleText && firstDur > 0) {
     const png = join(tmp, 'title.png');
     writeFileSync(png, renderTitle(W, H, titleText, str(cfg.subtitle), accent).toBuffer('image/png'));
-    const titleEnd = +Math.min(num(cfg.titleSeconds, 3.5), firstDur - 0.2).toFixed(2);
-    // unshift so the title is composited FIRST (under later overlays), visible from t=0
-    overlays.unshift({ png, start: 0, end: titleEnd });
+    overlays.unshift({ png, start: 0, end: +Math.min(num(cfg.titleSeconds, 3.5), firstDur - 0.2).toFixed(2) });
   }
 
   mkdirSync(dirname(outAbs), { recursive: true });
   if (overlays.length === 0) {
-    // nothing to draw — copy through
-    execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-i', basePath, '-c', 'copy', outAbs]);
-    ctx.log && ctx.log(`${TAG}: no overlays; passed through`);
-    return { ok: true, outputPath };
+    execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-i', baseTmp, '-c', 'copy', outAbs]);
+    return { ok: true, outputPath, metadata: { scenes: ordered.length } };
   }
-
-  // ffmpeg: chain timed overlays over the base
-  const args = ['-y', '-loglevel', 'error', '-i', basePath];
+  const args = ['-y', '-loglevel', 'error', '-i', baseTmp];
   for (const o of overlays) args.push('-i', o.png);
   let prev = '[0:v]'; const parts = [];
   overlays.forEach((o, i) => {
@@ -208,23 +225,25 @@ async function run(ctx) {
     parts.push(`${prev}[${i + 1}:v]overlay=0:0:enable='between(t,${o.start},${o.end})'${out}`);
     prev = `[v${i}]`;
   });
-  args.push('-filter_complex', parts.join(';'), '-map', '[vout]', '-map', '0:a?', '-c:a', 'copy', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', outAbs);
-  ctx.log && ctx.log(`${TAG}: compositing ${overlays.length} timed overlays over ${(t).toFixed(1)}s video`);
+  args.push('-filter_complex', parts.join(';'), '-map', '[vout]');
+  if (aOk) args.push('-map', '0:a?', '-c:a', 'copy');
+  args.push('-c:v', 'libx264', '-pix_fmt', 'yuv420p', outAbs);
+  ctx.log && ctx.log(`${TAG}: assembled ${ordered.length} scenes (${t.toFixed(1)}s) + ${overlays.length} timed overlays`);
   execFileSync('ffmpeg', args, { stdio: ['ignore', 'ignore', 'pipe'] });
-  return { ok: true, outputPath, metadata: { overlays: overlays.length, totalSeconds: +t.toFixed(2) } };
+  return { ok: true, outputPath, metadata: { scenes: ordered.length, overlays: overlays.length, totalSeconds: +t.toFixed(2) } };
 }
 
 function safe(s) { try { return JSON.parse(s); } catch { return null; } }
 function describe() {
-  return { id: 'video.graphics', displayName: 'Timed Video Graphics Overlay',
-    description: 'Timed keyword lower-thirds, event timeline and revision card composited onto a base video — programmatic canvas text, no image-model lettering.',
-    capabilities: ['video', 'motion-graphics', 'lettering'], modalities: { input: ['video', 'text'], output: ['video'] },
-    configSchema: { type: 'object', properties: { outputPath: {}, baseInput: {}, planInput: {}, scenesInput: {}, width: {}, height: {}, accent: {} } }, costHint: 'free' };
+  return { id: 'video.graphics', displayName: 'Scene Assembler + Timed Graphics',
+    description: 'Assembles per-scene clips in order (mixing still/Ken-Burns and LTX motion) and burns a title card, keyword lower-thirds, an animated timeline and a revision card on top — programmatic canvas text.',
+    capabilities: ['video', 'assembly', 'motion-graphics'], modalities: { input: ['video', 'text'], output: ['video'] },
+    configSchema: { type: 'object', properties: { outputPath: {}, planInput: {}, clipInputs: {}, scenesInput: {}, width: {}, height: {}, fps: {}, accent: {}, title: {}, subtitle: {}, titleSeconds: {} } }, costHint: 'free' };
 }
 const manifest = {
-  tool: 'video.graphics', version: '0.1.0', engineCompat: '>=0.1.0', credentials: [],
-  displayName: 'Timed Video Graphics Overlay',
-  description: 'Burns timed keyword lower-thirds, an event timeline and a revision card onto a base video (programmatic canvas text + ffmpeg compositing).',
+  tool: 'video.graphics', version: '0.2.0', engineCompat: '>=0.1.0', credentials: [],
+  displayName: 'Scene Assembler + Timed Graphics',
+  description: 'Assembles per-scene clips in scene order (mix Ken-Burns + LTX motion) and composites a title card, keyword lower-thirds, an animated timeline and a revision card (programmatic canvas + ffmpeg).',
   entry: 'index.js', permissions: { network: [], filesystem: 'project', subprocess: true, env: [] },
 };
 export const runners = [{ manifest, runner: { describe, run } }];

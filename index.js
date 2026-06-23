@@ -4,7 +4,7 @@
 // (thumbnail), keyword lower-thirds (top-left), an animated event timeline, and a
 // revision card — all rendered programmatically via @napi-rs/canvas (no
 // image-model lettering) and composited at per-scene time windows with ffmpeg.
-import { createCanvas, GlobalFonts } from '@napi-rs/canvas';
+import { createCanvas, loadImage, GlobalFonts } from '@napi-rs/canvas';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync, existsSync, mkdtempSync } from 'node:fs';
 import { dirname, isAbsolute, resolve, relative, join } from 'node:path';
@@ -83,6 +83,37 @@ function renderTimelineState(W, H, years, k, accent) {
     ctx.fillStyle = on ? '#fff' : 'rgba(255,255,255,0.35)'; ctx.textBaseline = 'bottom';
     ctx.fillText(String(yr), px(i), y - Math.round(H * 0.028));
   });
+  return c;
+}
+
+function drawCover(ctx, img, x, y, w, h) {
+  const ir = img.width / img.height, rr = w / h; let sw, sh, sx, sy;
+  if (ir > rr) { sh = img.height; sw = sh * rr; sx = (img.width - sw) / 2; sy = 0; }
+  else { sw = img.width; sh = sw / rr; sx = 0; sy = (img.height - sh) / 2; }
+  ctx.drawImage(img, sx, sy, sw, sh, x, y, w, h);
+}
+// asymmetric split overlay: image B fills one region (vertical panel or diagonal
+// half) over the base beat clip, with an accent divider. Returns a full-frame PNG.
+async function renderSplit(W, H, imgPathB, layout, accent) {
+  const [c, ctx] = newOverlay(W, H);
+  let img; try { img = await loadImage(imgPathB); } catch { return c; }
+  const lw = Math.max(4, Math.round(W * 0.006));
+  if (layout === 'split_diag') {
+    // image B in the upper-right diagonal half; slash from bottom-left-ish to top-right-ish
+    const x0 = W * 0.42, x1 = W * 0.62; // asymmetric diagonal
+    ctx.save();
+    ctx.beginPath(); ctx.moveTo(x0, H); ctx.lineTo(x1, 0); ctx.lineTo(W, 0); ctx.lineTo(W, H); ctx.closePath(); ctx.clip();
+    drawCover(ctx, img, 0, 0, W, H);
+    ctx.restore();
+    ctx.strokeStyle = accent; ctx.lineWidth = lw; ctx.beginPath(); ctx.moveTo(x0, H); ctx.lineTo(x1, 0); ctx.stroke();
+  } else {
+    // split_v: image B in the RIGHT panel (asymmetric ~45%), divider line
+    const dx = Math.round(W * 0.55);
+    ctx.save(); ctx.beginPath(); ctx.rect(dx, 0, W - dx, H); ctx.clip();
+    drawCover(ctx, img, dx, 0, W - dx, H);
+    ctx.restore();
+    ctx.strokeStyle = accent; ctx.lineWidth = lw; ctx.beginPath(); ctx.moveTo(dx, 0); ctx.lineTo(dx, H); ctx.stroke();
+  }
   return c;
 }
 
@@ -233,6 +264,18 @@ async function run(ctx) {
       overlays.push({ png, start: +(sStart + 0.5).toFixed(2), end: +(sEnd - 0.1).toFixed(2) });
     }
   }
+  // ── ASYMMETRY: per-beat split overlays (image B in a vertical panel / diagonal half) ──
+  const bImg = (ctx.inputs[str(cfg.bImagesInput, 'beat_image_b')] && typeof ctx.inputs[str(cfg.bImagesInput, 'beat_image_b')] === 'object') ? ctx.inputs[str(cfg.bImagesInput, 'beat_image_b')] : {};
+  for (const o of ordered) {
+    const lay = o.unit && o.unit.layout;
+    if (!(lay === 'split_v' || lay === 'split_diag')) continue;
+    const bp = bImg[o.id];
+    if (!bp || !existsSync(bp)) continue;
+    const png = join(tmp, `split_${o.id}.png`);
+    writeFileSync(png, (await renderSplit(W, H, bp, lay, accent)).toBuffer('image/png'));
+    overlays.push({ png, start: +(o.start + 0.05).toFixed(2), end: +(o.end - 0.05).toFixed(2) });
+  }
+
   // opening title card over the first scene (thumbnail)
   const titleText = str(cfg.title) || str(plan.title);
   if (titleText && firstDur > 0) {

@@ -11,5 +11,10 @@
   "files": ["index.js", "runner.json", "LICENSE", "README.md"],
   "engines": { "node": ">=20.0.0" },
   "dependencies": { "@napi-rs/canvas": "^0.1.65" },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dheeai/dhee-runner-video-graphics.git"
+  },
+  "homepage": "https://github.com/dheeai/dhee-runner-video-graphics#readme",
   "publishConfig": { "access": "public" }
 }

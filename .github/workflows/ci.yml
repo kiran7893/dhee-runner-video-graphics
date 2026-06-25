@@ -1,0 +1,19 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Install
+        run: npm install
+      - name: Smoke import
+        run: node -e "import('./index.js').then(m => { if (!m.runners?.length) throw new Error('no runners'); console.log('✓ video.graphics runner OK'); })"
